@@ -27,6 +27,27 @@ const MAX_REPAIRS = 3;
 const MAX_IMAGE_BYTES = 4.5 * 1024 * 1024;
 const FORMATS = new Set(["jpeg", "png", "webp"]);
 
+// A public URL spends the owner's Bedrock budget, so cap how often it can be called.
+const WINDOW_MS = 10 * 60 * 1000;
+const PER_CLIENT = 8;
+const PER_INSTANCE = 80;
+const hits = new Map<string, number[]>();
+
+function allow(client: string): boolean {
+  const now = Date.now();
+  let total = 0;
+  for (const [key, times] of hits) {
+    const recent = times.filter((t) => now - t < WINDOW_MS);
+    if (recent.length) hits.set(key, recent);
+    else hits.delete(key);
+    total += recent.length;
+  }
+  const mine = hits.get(client) ?? [];
+  if (mine.length >= PER_CLIENT || total >= PER_INSTANCE) return false;
+  hits.set(client, [...mine, now]);
+  return true;
+}
+
 const bedrock = new BedrockRuntimeClient({ region: REGION });
 const cloudformation = new CloudFormationClient({ region: REGION });
 
@@ -225,6 +246,14 @@ async function run(
 }
 
 export async function POST(req: Request) {
+  const client =
+    req.headers.get("x-forwarded-for")?.split(",")[0].trim() || "unknown";
+  if (!allow(client)) {
+    return Response.json(
+      { error: "Too many sketches in a short time. Wait a few minutes and try again." },
+      { status: 429 },
+    );
+  }
   let body: { image?: unknown; format?: unknown };
   try {
     body = await req.json();
